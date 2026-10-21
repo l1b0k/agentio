@@ -4,6 +4,12 @@ EPE is Agentio's Envoy external processor for applying `SecurityProfile` and `Gl
 
 The `tokenTransformation` action can fetch short-lived credentials from an external credential provider; the HTTP contract a provider must implement is documented in [docs/reference/credential-provider.md](../../docs/reference/credential-provider.md).
 
+## MCP tool ACL behavior
+
+MCP tool ACLs inspect the actual request body before allowing a message. Invalid JSON, batches, multiple documents, and `tools/call` messages without a nonempty string tool name are denied regardless of `defaultAction` or unknown-version passthrough. Unreadable content encodings, decompression errors, decoded bodies exceeding 8 MiB, and encoding chains exceeding two layers are also denied. The ACL extracts only method and tool name without validating the MCP message schema; no `jsonrpc`, `id`, or `method` field is required.
+
+Valid unmatched tool calls follow `defaultAction`; non-tool messages, JSON-RPC responses, null, and empty or whitespace-only bodies retain their previous behavior. Tool names remain opaque strings, and version handling is unchanged. MCP 2026-07-28 routing headers can trigger an early deny, but cannot skip body inspection or override the body's tool identity. Rejection precedes credential lookup and header/token injection in the production filter chain.
+
 ## Code layout
 
 ```text

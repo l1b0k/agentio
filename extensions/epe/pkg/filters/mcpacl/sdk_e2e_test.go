@@ -374,7 +374,7 @@ func TestSDKE2E_RealClientRequests(t *testing.T) {
 // github.com/modelcontextprotocol/go-sdk (v1.7.0), which defaults to protocol
 // version 2026-07-28 (the GA version). This means the client sends the
 // mandatory Mcp-Method and Mcp-Name headers on every request, exercising the
-// filter's GA fast path (header-based allow/deny before body buffering).
+// filter's GA path (early header-based deny, body-based authorization).
 const goClientSource = `package main
 
 import (
@@ -446,7 +446,7 @@ func main() {
 // 2026-07-28 (GA). The Go SDK defaults to the GA version and sends the
 // mandatory Mcp-Method and Mcp-Name headers, exercising the filter's
 // header-based fast path:
-//   - Non-governed methods (server/discover) pass without body buffering.
+//   - Non-governed methods (server/discover) pass after body inspection.
 //   - Denied tools/call are blocked from headers alone (Stop).
 //   - Allowed tools/call pass after header/body consistency verification.
 //

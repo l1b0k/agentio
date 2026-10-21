@@ -54,8 +54,7 @@ func utf16leBytes(s string, bom bool) []byte {
 }
 
 // blacklistCfg allows by default and denies one named tool. This is the posture
-// that makes an unreadable tool name dangerous: falling through to
-// defaultAction admits the call.
+// where malformed requests must be denied independently of defaultAction.
 func blacklistCfg() Config {
 	return Config{
 		DefaultAction: "allow",
@@ -153,14 +152,10 @@ func TestOnRequestBody(t *testing.T) {
 			want: filter.KindStop,
 		},
 		{
-			// A BOM must likewise not hide a batch array from the framing
-			// check: the BOM is stripped first, so the batch is still detected.
-			// The detected violation is then decided by defaultAction, which is
-			// allow in this arm.
-			name: "BOM-prefixed batch follows defaultAction",
+			name: "BOM-prefixed batch is denied",
 			cfg:  blacklistCfg(),
 			body: func(*testing.T) []byte { return append([]byte{0xEF, 0xBB, 0xBF}, "["+deniedCall+"]"...) },
-			want: filter.KindContinue,
+			want: filter.KindStop,
 		},
 		{
 			// UTF-16 with a BOM is auto-detected by Jackson byte-based stacks,
@@ -171,14 +166,10 @@ func TestOnRequestBody(t *testing.T) {
 			want: filter.KindStop,
 		},
 		{
-			// A governed call whose params.name is absent cannot be attributed
-			// to a tool rule, so defaultAction decides. The accepted
-			// consequence on this arm: omitting the name evades every
-			// tool-scoped rule under a blacklist. whitelistCfg denies it.
-			name: "governed call with absent tool name follows defaultAction",
+			name: "governed call with absent tool name is denied",
 			cfg:  blacklistCfg(),
 			body: func(*testing.T) []byte { return []byte(`{"jsonrpc":"2.0","method":"tools/call","params":{}}`) },
-			want: filter.KindContinue,
+			want: filter.KindStop,
 		},
 		{
 			// A non-string params.name used to break the whole unmarshal,
@@ -201,20 +192,11 @@ func TestOnRequestBody(t *testing.T) {
 			want: filter.KindContinue,
 		},
 		{
-			// Each declared coding is another decompression pass over up to
-			// 8MiB, and the list is client-supplied, so a long chain is still
-			// refused outright rather than executed: four nested gzip layers of
-			// 1MiB of zeros is ~115 bytes on the wire but expands to 1MiB, and
-			// nothing bounds how many layers a client may claim. That refusal —
-			// the decompression bomb guard — is unchanged; what defaultAction
-			// decides is only the verdict on the request whose body was refused,
-			// so under a blacklist it is forwarded still compressed and the
-			// upstream decides what to do with it.
-			name:    "long coding chain is refused, verdict follows defaultAction",
+			name:    "long coding chain is denied",
 			cfg:     blacklistCfg(),
 			headers: map[string]string{"content-encoding": "gzip, gzip, gzip, gzip"},
 			body:    func(t *testing.T) []byte { return nestedGzip(t, make([]byte, 1<<20), 4) },
-			want:    filter.KindContinue,
+			want:    filter.KindStop,
 		},
 		{
 			// A single coding — what real clients send — still works.

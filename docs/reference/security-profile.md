@@ -57,7 +57,7 @@ EPE registers actions in this fixed order within each matched rule:
 
 `bypass` skips all remaining actions and rules across every matching profile while preserving mutations already made by earlier rules. `block` stops immediately, discards pending mutations, and returns `statusCode` (default 403) with optional `body`.
 
-`mcpToolPolicy` is a non-terminal allow/deny filter for MCP JSON-RPC `tools/call`. `defaultAction` defaults to `deny`; its ordered `rules` match method and optionally tool names. `unsupportedVersionAction` defaults to `deny`, and `denyResponse` defaults to HTTP 403. It buffers complete request bodies and only understands MCP versions currently documented in [Configure MCP access control](../tasks/configure-mcp-access-control.md).
+`mcpToolPolicy` is a non-terminal allow/deny filter for MCP JSON-RPC `tools/call`. `defaultAction` defaults to `deny`; its ordered `rules` match method and optionally tool names. `unsupportedVersionAction` defaults to `deny`, and `denyResponse` defaults to HTTP 403. Before allowing a message, it inspects the complete request body; MCP routing headers can only trigger an early deny. Unreadable bodies and tool calls without a nonempty string name are denied regardless of the default action or version passthrough. It extracts ACL fields without adding MCP schema validation. Supported versions and compatibility behavior are documented in [Configure MCP access control](../tasks/configure-mcp-access-control.md).
 
 `tokenTransformation` is non-terminal. It has these fields:
 

@@ -41,8 +41,8 @@ const (
 const gaMCPVersion = "2026-07-28"
 
 // supportedMCPVersions is the set of MCP revisions this ACL enforces. Traffic
-// declaring any other version (or no identifiable supported version) is ignored
-// and passed through — we only police the protocol versions we understand.
+// declaring another version is denied unless unsupportedVersionAction explicitly
+// permits passthrough. Unreadable messages are always denied before that choice.
 var supportedMCPVersions = map[string]bool{
 	"2025-06-18": true,
 	"2025-11-25": true,
@@ -196,8 +196,7 @@ func skipToken(dec *json.Decoder) {
 type jsonrpcRequest struct {
 	Method string `json:"method"`
 	Params struct {
-		// Name stays raw so a non-string value is a missing tool name rather
-		// than an unmarshal error that would also swallow the method.
+		// Name stays raw so unreadable tool names can be rejected explicitly.
 		Name json.RawMessage `json:"name"`
 	} `json:"params"`
 }
@@ -223,7 +222,7 @@ type bodyRead struct {
 	status bodyStatus
 	method string
 	tool   string
-	// hasTool is false when params.name was absent or not a string, i.e. the
+	// hasTool is false when params.name was absent, empty, or not a string: the
 	// call cannot be attributed to a tool-scoped rule.
 	hasTool bool
 }
@@ -236,7 +235,7 @@ type bodyRead struct {
 // policy. Compressed and BOM-marked bodies are therefore decoded first (see
 // normalizeBody) so that only genuinely unjudgeable bodies are denied.
 func readBody(headers map[string]string, raw []byte) bodyRead {
-	if len(bytes.TrimSpace(raw)) == 0 {
+	if len(raw) == 0 {
 		return bodyRead{status: statusAbsent}
 	}
 	body, ok := normalizeBody(headers, raw)
@@ -246,17 +245,16 @@ func readBody(headers map[string]string, raw []byte) bodyRead {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return bodyRead{status: statusAbsent}
 	}
-	// A top-level array is JSON-RPC batching, removed in MCP 2025-06-18. It is
-	// checked explicitly because it is valid JSON that a batching-capable
-	// upstream executes while hiding every tool name in it from this ACL, and
-	// because that exposure is documented against defaultAction.
+	// A batch contains multiple operations this single-message ACL cannot
+	// inspect. Reject rather than apply defaultAction to unseen tool calls.
 	if isBatchBody(body) {
 		return bodyRead{status: statusUnreadable}
 	}
+	// Extract only the ACL fields; do not validate the MCP message schema.
+	// In particular, responses and messages without a method retain passthrough.
 	var req jsonrpcRequest
-	// Unmarshal is also the framing check for everything else the revision
-	// forbids: it rejects a second document, and any non-whitespace trailing
-	// content, after the first ("invalid character ... after top-level value"),
+	// Unmarshal also checks framing: it rejects a second document and any
+	// non-whitespace content after the first ("invalid character ... after top-level value"),
 	// accepting only insignificant whitespace. That rejection is what makes the
 	// tool name returned below the tool name the upstream would execute.
 	//
@@ -273,9 +271,8 @@ func readBody(headers map[string]string, raw []byte) bodyRead {
 	return out
 }
 
-// isBatchBody reports whether the JSON body is a top-level array, i.e. a
-// JSON-RPC batch. Only the 2025-03-26 revision allowed batching; the versions
-// we support (2025-06-18, 2025-11-25, 2026-07-28) require a single JSON-RPC object.
+// isBatchBody identifies an operation array that this single-message ACL
+// cannot inspect. This is a parser limitation, not protocol-version validation.
 func isBatchBody(body []byte) bool {
 	b := bytes.TrimLeft(body, " \t\r\n")
 	return len(b) > 0 && b[0] == '['

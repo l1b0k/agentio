@@ -20,6 +20,8 @@ package securityprofile
 
 import (
 	"fmt"
+	"istio.io/istio/extensions/epe/pkg/credential/credentialtest"
+	"strings"
 	"testing"
 
 	"istio.io/istio/extensions/epe/pkg/testing/enginetest"
@@ -172,7 +174,7 @@ func TestScenario_ChunkedBodyDelivery(t *testing.T) {
 // the full engine. The mandatory Mcp-Method and Mcp-Name headers enable:
 //   - Denied tools/call: blocked from headers alone (Stop, no body buffering).
 //   - Allowed tools/call: NeedsBody for header/body verification, then passes.
-//   - Non-governed methods: Continue immediately (no body buffering).
+//   - Non-governed headers: inspect the body before allowing.
 func TestScenario_GAFastPath(t *testing.T) {
 	h := New(t, Options{})
 	h.Fixture.ApplyYAML(mcpPolicyYAML)
@@ -203,14 +205,72 @@ func TestScenario_GAFastPath(t *testing.T) {
 		t.Fatal("expected ModeOverride for allowed tool — NeedsBody should request body buffering")
 	}
 
-	// Non-governed method: fast-path Continue, no body buffering needed.
+	// Non-governed method: inspect the body before allowing.
 	nonGoverned := h.Run(t, peer().
 		Header("mcp-method", "tools/list").
 		Body([]byte(`{"jsonrpc":"2.0","id":"1","method":"tools/list"}`)))
 	if nonGoverned.Kind == enginetest.VerdictBlocked {
 		t.Fatalf("non-governed method was blocked: %+v", nonGoverned)
 	}
-	if nonGoverned.ModeOverride != nil {
-		t.Fatal("non-governed method should not request body buffering — fast-path Continue")
+	if nonGoverned.ModeOverride == nil {
+		t.Fatal("non-governed routing header must still request body buffering")
+	}
+}
+
+// Drive Process with the production filter order, including credential IO.
+func TestScenario_MCPFailClosedBeforeInjection(t *testing.T) {
+	provider := credentialtest.NewAPIKeyProvider(t, "provider-token")
+	h := New(t, Options{CredentialClient: provider.Client()})
+	policy := strings.ReplaceAll(mcpPolicyYAML, "defaultAction: deny", "defaultAction: allow")
+	policy = strings.ReplaceAll(policy, "action: allow", "action: deny")
+	policy += `      headerManipulation:
+        set:
+        - name: x-injected
+          value: injected
+      tokenTransformation:
+        credentialRef:
+          kind: CredentialProvider
+          name: my-provider
+        apiKey:
+          targetHeader: Authorization
+          valueTemplate: 'Bearer {{ .Token }}'
+`
+	h.Fixture.ApplyYAML(policy)
+	request := func(body, method string) *enginetest.RequestBuilder {
+		return enginetest.NewRequest("POST", "server.example.com", "/mcp").
+			Peer("test-ns", "sandbox-pod", map[string]string{"app": "sandbox"}).
+			SandboxToken("req", "sandbox-token", "sandbox-client").
+			Header("mcp-protocol-version", "2026-07-28").
+			Header("mcp-method", method).Header("mcp-name", "unlisted-tool").Body([]byte(body))
+	}
+	for _, method := range []string{"tools/list", "ping", "tools/call", ""} {
+		for _, body := range []string{
+			`{"method":"tools/call","params":{"name":"allowed-tool"}}`,
+			`[{"method":"tools/call","params":{"name":"allowed-tool"}}]`,
+			`{"method":"tools/call","params":{}}`,
+			`{"method":"ping"}{"method":"tools/call","params":{"name":"allowed-tool"}}`,
+			`not-json`,
+		} {
+			v := h.Run(t, request(body, method))
+			v.RequireBlockedBody(t, 451, "denied-by-mcp-whitelist")
+			if provider.Calls.Load() != 0 {
+				t.Fatal("credential provider called before denial")
+			}
+			for _, response := range v.Raw {
+				if response.GetRequestBody() != nil {
+					t.Fatal("request body released before denial")
+				}
+			}
+			if len(v.RequestHeaderOps) != 0 {
+				t.Fatalf("headers mutated before denial: %+v", v.RequestHeaderOps)
+			}
+		}
+	}
+	// Control proves both downstream mutation filters are live for a valid miss.
+	v := h.Run(t, request(`{"method":"tools/call","params":{"name":"unlisted-tool"}}`, "tools/list"))
+	v.RequireHeader(t, "X-Injected", "injected")
+	v.RequireHeader(t, "Authorization", "Bearer provider-token")
+	if provider.Calls.Load() != 1 {
+		t.Fatal("valid blacklist miss did not read credentials")
 	}
 }

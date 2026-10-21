@@ -205,7 +205,7 @@ func TestEvaluateEmptyDefaultActionDenies(t *testing.T) {
 }
 
 // TestFastPath covers the OnRequestHeaders fast-path for MCP 2026-07-28:
-// non-governed methods pass without body buffering, denied tools/call
+// non-governed methods need body inspection, denied tools/call
 // short-circuits with Stop, and allowed tools/call still requests the body
 // for header/body verification.
 func TestFastPath(t *testing.T) {
@@ -217,10 +217,10 @@ func TestFastPath(t *testing.T) {
 		cfg      Config
 		want     filter.ActionKind
 	}{
-		// Non-governed methods: fast Continue, no body buffering.
-		{"non-governed tools/list", gaMCPVersion, "tools/list", "", whitelistCfg(), filter.KindContinue},
-		{"non-governed ping", gaMCPVersion, "ping", "", whitelistCfg(), filter.KindContinue},
-		{"non-governed server/discover", gaMCPVersion, "server/discover", "", whitelistCfg(), filter.KindContinue},
+		// Non-governed headers cannot authorize skipping body inspection.
+		{"non-governed tools/list", gaMCPVersion, "tools/list", "", whitelistCfg(), filter.KindNeedBody},
+		{"non-governed ping", gaMCPVersion, "ping", "", whitelistCfg(), filter.KindNeedBody},
+		{"non-governed server/discover", gaMCPVersion, "server/discover", "", whitelistCfg(), filter.KindNeedBody},
 
 		// Governed method, denied tool: fast Stop from headers.
 		{"whitelist denies unlisted tool from headers", gaMCPVersion, "tools/call", "evil", whitelistCfg(), filter.KindStop},
